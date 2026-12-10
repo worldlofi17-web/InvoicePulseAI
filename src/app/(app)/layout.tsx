@@ -8,6 +8,7 @@ import { eq, isNull, and, count } from "drizzle-orm";
 import { Logo } from "@/components/ui";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { LogoutButton, MobileNav } from "@/components/app-chrome";
+import { PilotUsageProvider, PilotUsage } from "@/components/pilot-usage";
 
 const NAV = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
@@ -25,9 +26,8 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   const { org, role } = cur;
   if (!org) redirect("/login");
   const [{ value: invCount }] = await db.select({ value: count() }).from(invoices).where(and(eq(invoices.orgId, org.id), isNull(invoices.deletedAt)));
-  const pct = Math.min(100, Math.round((invCount / Math.max(1, org.pilotLimit)) * 100));
 
-  return (
+  const chrome = (
     <div className="min-h-screen app-bg lg:grid lg:grid-cols-[260px_1fr]">
       <aside className="no-print sticky top-0 hidden h-screen flex-col border-r border-app lg:flex" style={{ background: "var(--panel)" }} aria-label="Sidebar">
         <div className="border-b border-app p-5"><Logo /></div>
@@ -48,12 +48,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           </div>
         </nav>
         <div className="p-4">
-          <div className="rounded-2xl border border-teal-500/25 bg-teal-500/[0.06] p-4">
-            <div className="flex justify-between text-xs font-semibold"><span>Free Pilot</span><span className="tabular-nums">{invCount} / {org.pilotLimit}</span></div>
-            <div className="mt-2 h-2 overflow-hidden rounded-full panel2" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label="Pilot usage"><div className="h-full rounded-full bg-teal-500" style={{ width: pct + "%" }} /></div>
-            <p className="mt-2 text-xs muted">{pct >= 90 ? "Pilot nearly full — contact ZERAM to upgrade before uploads pause." : `${org.pilotLimit - invCount} pilot invoices remaining.`}</p>
-            <a href="mailto:pilot@zeram.online?subject=InvoicePulse%20pilot%20upgrade" className="mt-2 inline-block text-xs font-semibold text-teal-500 hover:underline">Contact ZERAM to upgrade →</a>
-          </div>
+          <PilotUsage limit={org.pilotLimit} />
           <div className="mt-4 flex items-center gap-3 px-1">
             <div className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-teal-500/15 text-sm font-bold text-teal-500" aria-hidden>{cur.user.name.split(" ").map((x) => x[0]).slice(0, 2).join("")}</div>
             <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{cur.user.name}</p><p className="truncate text-xs capitalize muted">{role} · {cur.user.email}</p></div>
@@ -85,4 +80,6 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       </div>
     </div>
   );
+
+  return <PilotUsageProvider key={org.id} serverCount={invCount}>{chrome}</PilotUsageProvider>;
 }

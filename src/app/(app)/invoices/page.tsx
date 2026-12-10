@@ -4,12 +4,15 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { UploadCloud, FileText, Plus, Trash2, RefreshCw, Download, Search, AlertCircle, CheckCircle2 } from "lucide-react";
 import { formatINR, formatDate, cx } from "@/lib/utils";
-import { StatusBadge, EmptyState, SkeletonRows, toast, apiFetch, downloadCSV } from "@/components/ui";
+import { Badge, StatusBadge, EmptyState, SkeletonRows, toast, apiFetch, downloadCSV } from "@/components/ui";
 import { RunAuditButton } from "@/components/run-audit";
+
+import { usePilotUsage } from "@/components/pilot-usage";
 
 type Inv = any; type Doc = any;
 export default function InvoicesPage() {
   const router = useRouter();
+  const { setCount: setPilotUsage } = usePilotUsage();
   const [items, setItems] = useState<Inv[]>([]); const [docs, setDocs] = useState<Doc[]>([]);
   const [loading, setLoading] = useState(true); const [error, setError] = useState("");
   const [q, setQ] = useState(""); const [status, setStatus] = useState(""); const [page, setPage] = useState(1); const [total, setTotal] = useState(0);
@@ -39,6 +42,7 @@ export default function InvoicesPage() {
       const res = await fetch("/api/upload", { method: "POST", body: fd });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(d.error || "Upload failed. Please try again.");
+      setPilotUsage(d.pilotUsage);
       setResults(d.results || []);
       toast(`${arr.length} file(s) processed. See results below — failures never block the batch.`);
       load(); router.refresh();
@@ -86,7 +90,7 @@ export default function InvoicesPage() {
             {results.map((r, i) => (
               <li key={i} className="flex flex-wrap items-center gap-3 rounded-xl panel2 border border-app px-4 py-3 text-sm">
                 {r.status === "failed" ? <AlertCircle className="h-4 w-4 text-red-500" /> : <CheckCircle2 className="h-4 w-4 text-teal-500" />}
-                <span className="font-medium">{r.fileName}</span><StatusBadge status={r.status || "uploaded"} /><span className="muted">{r.message || r.errorMessage || ""}</span>
+                <span className="font-medium">{r.fileName}</span>{r.skipReason ? <Badge>Skipped: {r.skipReason}</Badge> : r.status === "failed" ? <Badge tone="red">Failed</Badge> : <StatusBadge status={r.status || "uploaded"} />}<span className="muted">{r.message || r.errorMessage || ""}</span>
                 {r.invoiceId && <Link href={`/invoices/${r.invoiceId}`} className="ml-auto font-semibold text-teal-500 hover:underline">Review invoice →</Link>}
               </li>
             ))}
