@@ -36,7 +36,7 @@ export function SeverityBadge({ severity }: { severity: string }) {
 }
 
 export function StatusBadge({ status }: { status: string }) {
-  const map: Record<string, string> = { open: "amber", confirmed: "sky", dismissed: "neutral", recovered: "green", audited: "green", extracted: "teal", needs_review: "amber", failed: "red", uploaded: "neutral", extracting: "sky", active: "green", received: "teal" };
+  const map: Record<string, string> = { open: "amber", confirmed: "sky", dismissed: "neutral", recovered: "green", audited: "green", extracted: "teal", needs_review: "amber", failed: "red", skipped: "neutral", uploaded: "neutral", extracting: "sky", active: "green", received: "teal" };
   return <Badge tone={map[status] || "neutral"}>{status.replace(/_/g, " ")}</Badge>;
 }
 

@@ -1,12 +1,13 @@
 import { randomUUID } from "crypto";
 import { db } from "@/db";
-import { invoices, invoiceLines, suppliers, findings } from "@/db/schema";
-import { eq, and, isNull, like, desc, count, or, inArray } from "drizzle-orm";
+import { invoices, invoiceLines } from "@/db/schema";
+import { eq, and, isNull, like, desc, count, or, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { withAuth, ok, fail } from "@/lib/api";
 import { logActivity } from "@/lib/auth";
 import { runAuditForOrg } from "@/lib/audit-db";
 import { parseMoney } from "@/lib/utils";
+import { findOrCreateSupplier, loadSuppliersByName } from "@/lib/supplier-match";
 
 const lineSchema = z.object({ description: z.string().min(1), qty: z.coerce.number().min(0), unit: z.string().default("pcs"), rate: z.coerce.number().min(0), taxRate: z.coerce.number().min(0).max(100).default(18), amount: z.coerce.number().optional() });
 const invSchema = z.object({
@@ -53,35 +54,54 @@ export async function POST(req: Request) {
     if (list.length > 200) return fail("Please import at most 200 invoices at a time.", 400);
     // pilot guard
     const [{ value: existingCount }] = await db.select({ value: count() }).from(invoices).where(and(eq(invoices.orgId, org.id), isNull(invoices.deletedAt)));
-    if (existingCount + list.length > org.pilotLimit) return fail(`Free Pilot limit reached (${org.pilotLimit} invoices). Contact ZERAM at pilot@zeram.online to upgrade — your existing data is untouched.`, 403);
-    const created: any[] = []; const errors: string[] = [];
+    const created: any[] = []; const errors: string[] = []; const skipped: { invoiceNumber: string; reason: string }[] = [];
+    const supplierByName = await loadSuppliersByName(org.id);
     for (const item of list) {
       const parsed = invSchema.safeParse(item);
       if (!parsed.success) { errors.push(parsed.error.issues[0]?.message || "Invalid invoice"); continue; }
       const d = parsed.data;
+      const invoiceDate = d.invoiceDate || null;
       const lines = d.lines.map((l) => ({ ...l, amount: l.amount ?? Math.round(l.qty * l.rate * 100) / 100 }));
       const subtotal = d.subtotal ?? lines.reduce((s, l) => s + l.amount, 0);
       const taxTotal = d.taxTotal ?? Math.round(lines.reduce((s, l) => s + l.amount * (l.taxRate / 100), 0) * 100) / 100;
       const grandTotal = d.grandTotal ?? Math.round((subtotal + taxTotal) * 100) / 100;
-      // find supplier
-      const sup = (await db.select().from(suppliers).where(and(eq(suppliers.orgId, org.id), eq(suppliers.name, d.supplierName))).limit(1))[0];
+      const duplicate = (await db.select().from(invoices).where(and(
+        eq(invoices.orgId, org.id),
+        sql`lower(${invoices.supplierName}) = ${d.supplierName.trim().toLowerCase()}`,
+        eq(invoices.invoiceNumber, d.invoiceNumber),
+        invoiceDate ? eq(invoices.invoiceDate, invoiceDate) : isNull(invoices.invoiceDate),
+        isNull(invoices.deletedAt),
+      )).limit(1))[0];
+      if (duplicate) {
+        skipped.push({ invoiceNumber: d.invoiceNumber, reason: `Invoice ${d.invoiceNumber} from ${d.supplierName} already exists — skipped.` });
+        continue;
+      }
+      if (existingCount + created.length >= org.pilotLimit) {
+        errors.push(`${d.invoiceNumber}: Free Pilot limit (${org.pilotLimit}) reached. Contact ZERAM at pilot@zeram.online to upgrade.`);
+        continue;
+      }
+      const sup = await findOrCreateSupplier(org.id, d.supplierName, d.supplierGstin, supplierByName);
       try {
         const invId = randomUUID();
   await db.insert(invoices).values({ id: invId, ...({
-          orgId: org.id, supplierId: sup?.id || null, supplierName: d.supplierName, supplierGstin: d.supplierGstin || sup?.gstin || null,
-          invoiceNumber: d.invoiceNumber, invoiceDate: d.invoiceDate || null, poNumber: d.poNumber || null, taxType: d.taxType || "CGST+SGST",
+          orgId: org.id, supplierId: sup.id, supplierName: d.supplierName, supplierGstin: d.supplierGstin || sup.gstin || null,
+          invoiceNumber: d.invoiceNumber, invoiceDate, poNumber: d.poNumber || null, taxType: d.taxType || "CGST+SGST",
           subtotal: String(parseMoney(subtotal)), taxTotal: String(parseMoney(taxTotal)), grandTotal: String(parseMoney(grandTotal)),
           status: "extracted", source: raw?.invoices ? "csv" : "manual", confidence: { supplierName: 90, invoiceNumber: 90, grandTotal: 88, lines: 85 }, createdBy: user.id,
         }) });
   const inv = (await db.select().from(invoices).where(eq(invoices.id, invId)).limit(1))[0];
         for (const l of lines) await db.insert(invoiceLines).values({ invoiceId: inv.id, description: l.description, qty: String(l.qty), unit: l.unit, rate: String(l.rate), taxRate: String(l.taxRate), amount: String(l.amount) });
         created.push(inv);
-      } catch (e: any) { errors.push(`${d.invoiceNumber}: duplicate invoice number/date for this supplier.`); }
+      } catch (e: any) {
+        if (e?.code === "23505") skipped.push({ invoiceNumber: d.invoiceNumber, reason: `Invoice ${d.invoiceNumber} from ${d.supplierName} already exists — skipped.` });
+        else errors.push(`${d.invoiceNumber}: ${e instanceof Error ? e.message : "could not be imported"}`);
+      }
     }
     if (created.length) {
       await logActivity(org.id, user.id, user.name, "invoice.imported", "invoice", created[0].id, { count: created.length });
       try { await runAuditForOrg(org.id, user.id); } catch (e) { console.error("audit after import", e); }
     }
-    return ok({ created: created.length, invoices: created, errors }, created.length ? 201 : 400);
+    const status = created.length ? 201 : skipped.length && !errors.length ? 200 : 400;
+    return ok({ created: created.length, invoices: created, skipped, errors }, status);
   });
 }

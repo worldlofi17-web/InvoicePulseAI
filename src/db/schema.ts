@@ -149,7 +149,7 @@ export const findings = pgTable("findings", {
   invoiceId: varchar("invoice_id", { length: 36 }).notNull().references(() => invoices.id, { onDelete: "cascade" }),
   supplierId: varchar("supplier_id", { length: 36 }).references(() => suppliers.id, { onDelete: "set null" }),
   supplierName: varchar("supplier_name", { length: 255 }),
-  type: varchar("type", { length: 64 }).notNull(), severity: varchar("severity", { length: 16 }).notNull().default("medium"),
+  type: varchar("type", { length: 64 }).notNull(), fingerprint: varchar("fingerprint", { length: 191 }), severity: varchar("severity", { length: 16 }).notNull().default("medium"),
   title: varchar("title", { length: 500 }).notNull(), description: text("description").notNull(),
   expectedValue: text("expected_value"), actualValue: text("actual_value"),
   amountImpact: money("amount_impact").notNull().default("0"),
@@ -164,6 +164,7 @@ export const findings = pgTable("findings", {
   index("findings_org_type_idx").on(t.orgId, t.type),
   index("findings_invoice_idx").on(t.invoiceId),
   index("findings_org_supplier_idx").on(t.orgId, t.supplierId),
+  uniqueIndex("findings_invoice_fingerprint_idx").on(t.invoiceId, t.fingerprint),
 ]).enableRLS();
 
 export const auditRuns = pgTable("audit_runs", {

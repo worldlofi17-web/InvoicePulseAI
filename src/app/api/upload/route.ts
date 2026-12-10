@@ -1,6 +1,6 @@
 import { db } from "@/db";
 import { documents, invoices, invoiceLines, suppliers } from "@/db/schema";
-import { eq, and, desc, count, isNull } from "drizzle-orm";
+import { eq, and, desc, count, isNull, sql } from "drizzle-orm";
 import { createHash, randomUUID } from "crypto";
 import { mkdir, writeFile, readFile } from "fs/promises";
 import path from "path";
@@ -10,6 +10,8 @@ import { withAuth, ok, fail } from "@/lib/api";
 import { logActivity, rateLimited } from "@/lib/auth";
 import { runAuditForOrg } from "@/lib/audit-db";
 import { parseMoney } from "@/lib/utils";
+import { findOrCreateSupplier, loadSuppliersByName } from "@/lib/supplier-match";
+import { parseCSV, pick } from "@/lib/csv";
 
 export const runtime = "nodejs";
 
@@ -21,23 +23,12 @@ function magicOk(buf: Buffer, type: string): boolean {
   return true; // csv/text
 }
 function sanitize(name: string) { return path.basename(name).replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 120) || "upload.bin"; }
-
-function parseCSV(text: string): Record<string, string>[] {
-  const rows: string[][] = []; let cur: string[] = [], field = "", inQ = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (inQ) { if (c === '"') { if (text[i + 1] === '"') { field += '"'; i++; } else inQ = false; } else field += c; }
-    else if (c === '"') inQ = true;
-    else if (c === ",") { cur.push(field.trim()); field = ""; }
-    else if (c === "\n" || c === "\r") { if (c === "\r" && text[i + 1] === "\n") i++; cur.push(field.trim()); field = ""; if (cur.some((x) => x !== "")) rows.push(cur); cur = []; }
-    else field += c;
-  }
-  if (field || cur.length) { cur.push(field.trim()); rows.push(cur); }
-  if (!rows.length) return [];
-  const headers = rows[0].map((h) => h.toLowerCase().replace(/[^a-z0-9]+/g, "_"));
-  return rows.slice(1).map((r) => Object.fromEntries(headers.map((h, i) => [h, r[i] || ""])));
+function isUniqueViolation(e: unknown): boolean {
+  return typeof e === "object" && e !== null && (e as { code?: string }).code === "23505";
 }
-const pick = (r: Record<string, string>, ...keys: string[]) => { for (const k of keys) if (r[k]) return r[k]; return ""; };
+function errorMessage(e: unknown): string {
+  return e instanceof Error ? e.message : "Unknown import error";
+}
 
 function extractTextHeuristic(text: string, fileName: string) {
   const invNo = text.match(/invoice\s*(?:no\.?|number)?\s*[:#-]?\s*([A-Z0-9/-]{3,})/i)?.[1];
@@ -68,8 +59,9 @@ export async function POST(req: Request) {
     if (files.length > 30) return fail("Please upload at most 30 files at once — the rest of your batch stays safe.", 400);
     const dir = path.join(os.tmpdir(), "invoicepulse", org.id);
     await mkdir(dir, { recursive: true }).catch(() => {});
-    const results: any[] = []; let auditNeeded = false;
+    const results: any[] = []; let auditNeeded = false; let invoicesCreatedThisRequest = 0;
     const [{ value: invCount }] = await db.select({ value: count() }).from(invoices).where(and(eq(invoices.orgId, org.id), isNull(invoices.deletedAt)));
+    const supplierByName = await loadSuppliersByName(org.id);
 
     for (const file of files) {
       const safe = sanitize(file.name);
@@ -96,7 +88,7 @@ export async function POST(req: Request) {
         if (dup) { const dId = randomUUID();
   await db.insert(documents).values({ id: dId, ...({ ...baseDoc, status: "failed", errorMessage: `Duplicate upload — identical file was already received as “${dup.fileName}”.` }) });
   const d = (await db.select().from(documents).where(eq(documents.id, dId)).limit(1))[0]; results.push({ ...d, message: "Duplicate file detected by hash — skipped." }); continue; }
-        if (invCount + results.filter((r) => r.invoiceId).length >= org.pilotLimit) {
+        if (invCount + invoicesCreatedThisRequest >= org.pilotLimit) {
           const dId = randomUUID();
   await db.insert(documents).values({ id: dId, ...({ ...baseDoc, status: "failed", errorMessage: `Free Pilot limit (${org.pilotLimit}) reached. Contact pilot@zeram.online to continue.` }) });
   const d = (await db.select().from(documents).where(eq(documents.id, dId)).limit(1))[0]; results.push({ ...d, message: "Pilot limit reached." }); continue;
@@ -113,23 +105,52 @@ export async function POST(req: Request) {
           const rows = parseCSV(text);
           const groups = new Map<string, Record<string, string>[]>();
           for (const r of rows) { const key = `${pick(r, "supplier_name", "supplier", "vendor") || "Unknown supplier"}|${pick(r, "invoice_number", "invoice_no", "invoice") || "CSV-" + Math.random().toString(36).slice(2, 7)}`; groups.set(key, [...(groups.get(key) || []), r]); }
-          let createdCount = 0;
+          let createdCount = 0; let duplicateCount = 0; const rowErrors: string[] = [];
           for (const [, grows] of groups) {
             const first = grows[0];
-            const supplierName = pick(first, "supplier_name", "supplier", "vendor") || "Unknown supplier";
+            const supplierName = (pick(first, "supplier_name", "supplier", "vendor") || "Unknown supplier").trim();
             const invNo = pick(first, "invoice_number", "invoice_no", "invoice") || `CSV-${Date.now()}`;
+            const invoiceDate = pick(first, "invoice_date", "date") || null;
             const lines = grows.map((r) => { const qty = parseMoney(pick(r, "qty", "quantity") || "1"); const rate = parseMoney(pick(r, "rate", "unit_price", "price")); return { description: pick(r, "description", "item", "item_name") || "Item", qty, unit: pick(r, "unit") || "pcs", rate, taxRate: parseMoney(pick(r, "tax_rate", "gst_rate", "tax") || "18"), amount: Math.round(qty * rate * 100) / 100 }; });
             const subtotal = lines.reduce((s, l) => s + l.amount, 0);
             const taxTotal = Math.round(lines.reduce((s, l) => s + l.amount * (l.taxRate / 100), 0) * 100) / 100;
-            const sup = (await db.select().from(suppliers).where(and(eq(suppliers.orgId, org.id), eq(suppliers.name, supplierName))).limit(1))[0];
-            const invId = randomUUID();
-  await db.insert(invoices).values({ id: invId, ...({ orgId: org.id, supplierId: sup?.id || null, supplierName, supplierGstin: sup?.gstin || null, invoiceNumber: invNo, invoiceDate: pick(first, "invoice_date", "date") || null, poNumber: pick(first, "po_number", "po") || null, subtotal: String(subtotal), taxTotal: String(taxTotal), grandTotal: String((subtotal + taxTotal).toFixed(2)), status: "audited", source: "csv", confidence: { supplierName: 90, invoiceNumber: 92, lines: 88, grandTotal: 90 }, createdBy: user.id }) });
-  const inv = (await db.select().from(invoices).where(eq(invoices.id, invId)).limit(1))[0];
-            for (const l of lines) await db.insert(invoiceLines).values({ invoiceId: inv.id, ...l, qty: String(l.qty), rate: String(l.rate), taxRate: String(l.taxRate), amount: String(l.amount) });
-            createdCount++; auditNeeded = true;
+            try {
+              const existing = (await db.select().from(invoices).where(and(
+                eq(invoices.orgId, org.id),
+                sql`lower(${invoices.supplierName}) = ${supplierName.toLowerCase()}`,
+                eq(invoices.invoiceNumber, invNo),
+                invoiceDate ? eq(invoices.invoiceDate, invoiceDate) : isNull(invoices.invoiceDate),
+                isNull(invoices.deletedAt),
+              )).limit(1))[0];
+              if (existing) {
+                duplicateCount++;
+                continue;
+              }
+              if (invCount + invoicesCreatedThisRequest >= org.pilotLimit) {
+                rowErrors.push(`Free Pilot limit (${org.pilotLimit}) reached for ${invNo}.`);
+                continue;
+              }
+              const gstin = pick(first, "supplier_gstin", "gstin") || null;
+              const sup = await findOrCreateSupplier(org.id, supplierName, gstin, supplierByName);
+              const invId = randomUUID();
+              await db.insert(invoices).values({ id: invId, ...({ orgId: org.id, supplierId: sup.id, supplierName, supplierGstin: gstin || sup.gstin || null, invoiceNumber: invNo, invoiceDate, poNumber: pick(first, "po_number", "po") || null, subtotal: String(subtotal), taxTotal: String(taxTotal), grandTotal: String((subtotal + taxTotal).toFixed(2)), status: "audited", source: "csv", confidence: { supplierName: 90, invoiceNumber: 92, lines: 88, grandTotal: 90 }, createdBy: user.id }) });
+              const inv = (await db.select().from(invoices).where(eq(invoices.id, invId)).limit(1))[0];
+              for (const l of lines) await db.insert(invoiceLines).values({ invoiceId: inv.id, ...l, qty: String(l.qty), rate: String(l.rate), taxRate: String(l.taxRate), amount: String(l.amount) });
+              createdCount++; invoicesCreatedThisRequest++; auditNeeded = true;
+            } catch (e) {
+              if (isUniqueViolation(e)) duplicateCount++;
+              else rowErrors.push(`Invoice ${invNo}: ${errorMessage(e)}`);
+            }
           }
-          await db.update(documents).set({ status: createdCount ? "audited" : "failed", errorMessage: createdCount ? null : "No invoice rows found in this CSV. Check the header row (supplier_name, invoice_number, description, qty, rate)." }).where(eq(documents.id, doc.id));
-          results.push({ ...doc, status: createdCount ? "audited" : "failed", message: createdCount ? `Imported ${createdCount} invoice(s) from CSV.` : "Couldn't read this CSV. Check its headers and try again." });
+          const parts = [
+            createdCount ? `Imported ${createdCount} invoice(s) from CSV.` : "",
+            duplicateCount ? `Skipped ${duplicateCount} duplicate invoice(s) — no new invoice or pilot slot used.` : "",
+            rowErrors.length ? `Skipped ${rowErrors.length} row(s): ${rowErrors.slice(0, 3).join("; ")}` : "",
+          ].filter(Boolean);
+          const status = createdCount ? "audited" : duplicateCount && !rowErrors.length ? "skipped" : "failed";
+          const message = parts.length ? parts.join(" ") : "No invoice rows found in this CSV. Check the header row (supplier_name, invoice_number, description, qty, rate).";
+          await db.update(documents).set({ status, errorMessage: createdCount ? null : message }).where(eq(documents.id, doc.id));
+          results.push({ ...doc, status, message });
           continue;
         }
 
@@ -141,6 +162,7 @@ export async function POST(req: Request) {
           const invId = randomUUID();
           await db.insert(invoices).values({ id: invId, ...({ orgId: org.id, supplierId: sup?.id || null, supplierName: extracted.supplierName, supplierGstin: extracted.supplierGstin || null, invoiceNumber: String(extracted.invoiceNumber), invoiceDate: extracted.invoiceDate || null, poNumber: extracted.poNumber || null, subtotal: String(extracted.subtotal ?? 0), taxTotal: String(extracted.taxTotal ?? 0), grandTotal: String(extracted.grandTotal ?? 0), status: "needs_review", source: "upload", confidence: { supplierName: 55, invoiceNumber: 70, grandTotal: 68, lines: 50 }, createdBy: user.id }) });
           const inv = (await db.select().from(invoices).where(eq(invoices.id, invId)).limit(1))[0];
+          invoicesCreatedThisRequest++;
           for (const l of (extracted as any).lines || []) await db.insert(invoiceLines).values({ invoiceId: inv.id, description: l.description, qty: String(l.qty ?? 1), unit: l.unit || "pcs", rate: String(l.rate ?? 0), taxRate: String(l.taxRate ?? 18), amount: String(l.amount ?? (l.qty || 1) * (l.rate || 0)) });
           await db.update(documents).set({ status: "needs_review", invoiceId: inv.id, errorMessage: "Auto-read limited - please review fields before auditing." }).where(eq(documents.id, doc.id));
           results.push({ ...doc, status: "needs_review", invoiceId: inv.id, message: "Draft created. Review and save the invoice to run the audit." });
@@ -149,6 +171,7 @@ export async function POST(req: Request) {
           const invId = randomUUID();
           await db.insert(invoices).values({ id: invId, ...({ orgId: org.id, supplierName: "To be confirmed from upload", invoiceNumber: invNo, subtotal: "0", taxTotal: "0", grandTotal: "0", status: "needs_review", source: "upload", confidence: { supplierName: 25, invoiceNumber: 40, grandTotal: 20, lines: 20 }, createdBy: user.id }) });
           const inv = (await db.select().from(invoices).where(eq(invoices.id, invId)).limit(1))[0];
+          invoicesCreatedThisRequest++;
           await db.insert(invoiceLines).values({ invoiceId: inv.id, description: "Add line items from this document", qty: "1", unit: "pcs", rate: "0", taxRate: "18", amount: "0" });
           await db.update(documents).set({ status: "needs_review", invoiceId: inv.id, errorMessage: "Open the draft invoice and enter the details." }).where(eq(documents.id, doc.id));
           results.push({ ...doc, status: "needs_review", invoiceId: inv.id, message: "Draft created. Enter the invoice details and run the audit." });

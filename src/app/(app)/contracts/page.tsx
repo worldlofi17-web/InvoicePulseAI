@@ -3,10 +3,12 @@ import { useCallback, useEffect, useState } from "react";
 import { Plus, Upload, AlertCircle } from "lucide-react";
 import { formatINR2, formatDate } from "@/lib/utils";
 import { EmptyState, SkeletonRows, toast, apiFetch } from "@/components/ui";
+import { parseCSV, pick, matchSupplierByName } from "@/lib/csv";
 
 export default function ContractsPage() {
   const [rates, setRates] = useState<any[]>([]); const [suppliers, setSuppliers] = useState<any[]>([]); const [contracts, setContracts] = useState<any[]>([]);
   const [loading, setLoading] = useState(true); const [error, setError] = useState(""); const [showForm, setShowForm] = useState(false);
+  const [importErrors, setImportErrors] = useState<string[]>([]);
   const [f, setF] = useState({ supplierId: "", itemName: "", agreedRate: "", gstRate: "18", validFrom: "", validTo: "" });
 
   const load = useCallback(async () => {
@@ -28,20 +30,34 @@ export default function ContractsPage() {
     } catch (e: any) { toast(e.message, false); }
   }
   async function importCSV(file: File) {
-    const text = await file.text();
-    const lines = text.trim().split(/\r?\n/);
-    if (lines.length < 2) { toast("CSV needs a header row plus data rows.", false); return; }
-    const headers = lines[0].split(",").map((h) => h.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_"));
-    let okCount = 0;
-    for (const line of lines.slice(1)) {
-      const cells = line.split(",").map((c) => c.replace(/^"|"$/g, "").trim());
-      const row: Record<string, string> = Object.fromEntries(headers.map((h, i) => [h, cells[i] || ""]));
-      const supName = row.supplier_name || row.supplier || "";
-      const sup = suppliers.find((s) => s.name.toLowerCase() === supName.toLowerCase());
-      if (!sup) continue;
-      try { await apiFetch("/api/contracts", { method: "POST", body: JSON.stringify({ supplierId: sup.id, itemName: row.item_name || row.item || row.description, agreedRate: Number(row.agreed_rate || row.rate), gstRate: row.gst_rate || row.gst ? Number(row.gst_rate || row.gst) : null, validFrom: row.valid_from || null, validTo: row.valid_to || null }) }); okCount++; } catch {}
+    const rows = parseCSV(await file.text());
+    if (!rows.length) { toast("CSV needs a header row plus data rows.", false); return; }
+    let supplierList = suppliers;
+    try { const fresh = await apiFetch("/api/suppliers"); supplierList = fresh.items; setSuppliers(fresh.items); } catch {}
+    let okCount = 0; const errors: string[] = [];
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]; const rowNo = i + 2;
+      const supName = (pick(row, "supplier_name", "supplier", "vendor") || "").trim();
+      const itemName = (pick(row, "item_name", "item", "description") || "").trim();
+      const rateRaw = pick(row, "agreed_rate", "rate");
+      const rate = Number(rateRaw);
+      if (!supName) { errors.push(`Row ${rowNo}: supplier_name is missing.`); continue; }
+      if (!itemName) { errors.push(`Row ${rowNo}: item_name is missing.`); continue; }
+      if (!rateRaw || !Number.isFinite(rate) || rate < 0) { errors.push(`Row ${rowNo}: agreed_rate “${rateRaw}” is not a valid non-negative number.`); continue; }
+      const matches = matchSupplierByName(supplierList, supName);
+      if (!matches.length) { errors.push(`Row ${rowNo}: supplier “${supName}” was not found in Suppliers for this organisation.`); continue; }
+      if (matches.length > 1) { errors.push(`Row ${rowNo}: supplier “${supName}” matches more than one supplier.`); continue; }
+      const gstRaw = pick(row, "gst_rate", "gst");
+      const gst = gstRaw === "" ? null : Number(gstRaw);
+      if (gst != null && !Number.isFinite(gst)) { errors.push(`Row ${rowNo}: gst_rate “${gstRaw}” is not a valid number.`); continue; }
+      try {
+        await apiFetch("/api/contracts", { method: "POST", body: JSON.stringify({ supplierId: matches[0].id, itemName, agreedRate: rate, gstRate: gst, validFrom: pick(row, "valid_from") || null, validTo: pick(row, "valid_to") || null }) });
+        okCount++;
+      } catch (e: any) { errors.push(`Row ${rowNo} (${itemName} for ${supName}): ${e.message}`); }
     }
-    toast(okCount ? `Imported ${okCount} contract rate(s).` : "No rows imported — check supplier names match exactly.", !okCount ? false : true);
+    setImportErrors(errors);
+    if (okCount) toast(errors.length ? `Imported ${okCount} contract rate(s); ${errors.length} row(s) skipped.` : `Imported ${okCount} contract rate(s).`);
+    else toast(`No rows imported — ${errors[0] || "the CSV has no data rows."}`, false);
     load();
   }
 
@@ -55,6 +71,16 @@ export default function ContractsPage() {
         </div>
       </div>
       <p className="text-xs muted">CSV columns: supplier_name, item_name, agreed_rate, gst_rate, valid_from, valid_to (dates YYYY-MM-DD). Supplier names must match Suppliers exactly.</p>
+
+      {importErrors.length > 0 && (
+        <div role="alert" className="panel rounded-2xl border-red-500/30 p-4 text-sm">
+          <p className="font-semibold text-red-500">Rows not imported</p>
+          <ul className="mt-2 list-disc space-y-1 pl-5 muted">
+            {importErrors.slice(0, 10).map((e, i) => <li key={i}>{e}</li>)}
+          </ul>
+          {importErrors.length > 10 && <p className="mt-2 text-xs muted">…and {importErrors.length - 10} more.</p>}
+        </div>
+      )}
 
       {showForm && (
         <form onSubmit={submit} className="panel grid gap-3 rounded-2xl p-5 sm:grid-cols-2 lg:grid-cols-3" aria-label="Add contract rate">

@@ -82,6 +82,34 @@ describe("audit engine", () => {
   });
 });
 
+describe("stable finding identity", () => {
+  it("missing GSTIN keeps the same business key when only a line rate changes", () => {
+    const inv = { ...base, supplierGstin: null };
+    const first = auditInvoice(inv, [inv], pos, rates, rules, []).find((f) => f.title === "Missing supplier GSTIN");
+    const edited = { ...inv, lines: [{ ...inv.lines[0], rate: 41, amount: 8200 }], subtotal: 8200, taxTotal: 410, grandTotal: 8610 };
+    const second = auditInvoice(edited, [edited], pos, rates, rules, []).find((f) => f.title === "Missing supplier GSTIN");
+    expect(first?.key).toBe("gst_error:missing_gstin");
+    expect(second?.key).toBe(first?.key);
+  });
+  it("separate lines produce separate rate-mismatch keys", () => {
+    const inv: InvoiceIn = {
+      ...base, poNumber: null,
+      lines: [
+        { description: "QA comparison paper", qty: 10, unit: "pcs", rate: 160, taxRate: 18, amount: 1600 },
+        { description: "QA comparison board", qty: 5, unit: "pcs", rate: 250, taxRate: 18, amount: 1250 },
+      ],
+      subtotal: 2850, taxTotal: 513, grandTotal: 3363,
+    };
+    const contract = [
+      { supplierName: base.supplierName, itemName: "QA comparison paper", agreedRate: 100, validFrom: "2026-01-01", validTo: "2027-12-31", gstRate: 18 },
+      { supplierName: base.supplierName, itemName: "QA comparison board", agreedRate: 100, validFrom: "2026-01-01", validTo: "2027-12-31", gstRate: 18 },
+    ];
+    const f = auditInvoice(inv, [inv], [], contract, rules, []).filter((x) => x.type === "rate_mismatch");
+    expect(f).toHaveLength(2);
+    expect(new Set(f.map((x) => x.key)).size).toBe(2);
+  });
+});
+
 describe("failure-mode simulations", () => {
   it("malformed / missing fields do not crash the engine", () => {
     const weird: InvoiceIn = { id: "x", supplierName: "?", invoiceNumber: "", invoiceDate: null, subtotal: 0, taxTotal: 0, grandTotal: 0, lines: [] };

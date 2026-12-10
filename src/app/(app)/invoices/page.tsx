@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { UploadCloud, FileText, Plus, Trash2, RefreshCw, Download, Search, AlertCircle, CheckCircle2 } from "lucide-react";
 import { formatINR, formatDate, cx } from "@/lib/utils";
@@ -8,6 +9,7 @@ import { RunAuditButton } from "@/components/run-audit";
 
 type Inv = any; type Doc = any;
 export default function InvoicesPage() {
+  const router = useRouter();
   const [items, setItems] = useState<Inv[]>([]); const [docs, setDocs] = useState<Doc[]>([]);
   const [loading, setLoading] = useState(true); const [error, setError] = useState("");
   const [q, setQ] = useState(""); const [status, setStatus] = useState(""); const [page, setPage] = useState(1); const [total, setTotal] = useState(0);
@@ -39,7 +41,7 @@ export default function InvoicesPage() {
       if (!res.ok) throw new Error(d.error || "Upload failed. Please try again.");
       setResults(d.results || []);
       toast(`${arr.length} file(s) processed. See results below — failures never block the batch.`);
-      load();
+      load(); router.refresh();
     } catch (e: any) { toast(e.message, false); setResults([{ fileName: arr[0]?.name, status: "failed", message: e.message }]); }
     finally { setUploading(false); }
   }
@@ -52,7 +54,7 @@ export default function InvoicesPage() {
     if (!selected.size) return;
     if (!confirm(`Delete ${selected.size} invoice(s)? They are soft-deleted and audit history is preserved in reports.`)) return;
     for (const id of selected) await fetch(`/api/invoices/${id}`, { method: "DELETE" }).catch(() => {});
-    toast("Selected invoices removed."); setSelected(new Set()); load();
+    toast("Selected invoices removed."); setSelected(new Set()); load(); router.refresh();
   }
   function exportSelected() {
     const rows = items.filter((i) => selected.has(i.id)).map((i) => ({ Invoice: i.invoiceNumber, Supplier: i.supplierName, Date: i.invoiceDate || "", PO: i.poNumber || "", Subtotal: i.subtotal, Tax: i.taxTotal, Total: i.grandTotal, Status: i.status }));
@@ -92,7 +94,7 @@ export default function InvoicesPage() {
         </section>
       )}
 
-      {showManual && <ManualForm onDone={() => { setShowManual(false); load(); }} />}
+      {showManual && <ManualForm onDone={() => { setShowManual(false); load(); router.refresh(); }} />}
 
       {docs.some((d) => d.status === "failed" || d.status === "needs_review") && (
         <section className="panel rounded-2xl p-5" aria-label="Documents needing attention">
@@ -171,8 +173,9 @@ function ManualForm({ onDone }: { onDone: () => void }) {
   async function submit(e: React.FormEvent) {
     e.preventDefault(); setErr(""); setBusy(true);
     try {
-      await apiFetch("/api/invoices", { method: "POST", body: JSON.stringify({ ...f, lines: lines.map((l) => ({ ...l, qty: Number(l.qty), rate: Number(l.rate), taxRate: Number(l.taxRate) })) }) });
-      toast("Invoice added and audited."); onDone();
+      const r = await apiFetch("/api/invoices", { method: "POST", body: JSON.stringify({ ...f, lines: lines.map((l) => ({ ...l, qty: Number(l.qty), rate: Number(l.rate), taxRate: Number(l.taxRate) })) }) });
+      if (r.created) { toast("Invoice added and audited."); onDone(); }
+      else toast(r.skipped?.[0]?.reason || r.errors?.[0] || "Invoice was not imported.", false);
     } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
   }
   return (

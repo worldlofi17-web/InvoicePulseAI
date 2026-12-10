@@ -1,7 +1,7 @@
 import { randomUUID } from "crypto";
 import { db } from "@/db";
 import { invoices, invoiceLines, purchaseOrders, poLines, contractRates, suppliers, rules, findings, auditRuns } from "@/db/schema";
-import { eq, and, isNull, inArray } from "drizzle-orm";
+import { eq, and, isNull, inArray, notInArray, sql } from "drizzle-orm";
 import { auditInvoice } from "./audit";
 
 export async function loadAuditContext(orgId: string) {
@@ -42,40 +42,95 @@ export async function loadAuditContext(orgId: string) {
   return { invList, pos, rates, ruleCfgs, priors, invRows };
 }
 
+type FindingValues = {
+  supplierId: string | null; supplierName: string; type: string; severity: string; title: string; description: string;
+  expectedValue: string; actualValue: string; amountImpact: string; evidence: Record<string, unknown>;
+};
+
 export async function runAuditForOrg(orgId: string, triggeredBy?: string | null): Promise<{ invoicesAudited: number; findingsCreated: number; totalImpact: number }> {
   const ctx = await loadAuditContext(orgId);
   const runId = randomUUID();
   await db.insert(auditRuns).values({ id: runId, orgId, status: "running", invoicesAudited: ctx.invList.length, triggeredBy: triggeredBy || null });
   let created = 0; let totalImpact = 0;
   try {
-    await db.transaction(async (tx) => {
-      // Remove only open auto findings so human decisions (confirmed/dismissed/recovered) are preserved
-      await tx.delete(findings).where(and(eq(findings.orgId, orgId), eq(findings.status, "open")));
-      const findingsToInsert: (typeof findings.$inferInsert)[] = [];
-      for (const inv of ctx.invList) {
-        const cands = auditInvoice(inv as any, ctx.invList as any, ctx.pos, ctx.rates, ctx.ruleCfgs, ctx.priors as any);
-        for (const c of cands) {
-          // respect threshold for per-finding rules where configured >0 and impact small & not duplicate/gst validity
-          const rule = ctx.ruleCfgs.find((r) => r.key === c.type);
-          const threshold = rule?.thresholdAmount ?? 0;
-          if (threshold > 0 && c.amountImpact > 0 && c.amountImpact < threshold && !["duplicate_exact", "gst_error", "arithmetic"].includes(c.type)) continue;
-          created++; totalImpact += c.amountImpact;
-          findingsToInsert.push({
-            orgId, invoiceId: inv.id, supplierId: inv.supplierId, supplierName: inv.supplierName,
+    // Build one candidate per stable business issue. The fingerprint is based on the
+    // invoice + issue type + field/line, never on the audit run id.
+    const candidateMap = new Map<string, { invoiceId: string; fingerprint: string; values: FindingValues }>();
+    for (const inv of ctx.invList) {
+      const cands = auditInvoice(inv as any, ctx.invList as any, ctx.pos, ctx.rates, ctx.ruleCfgs, ctx.priors as any);
+      for (const c of cands) {
+        const rule = ctx.ruleCfgs.find((r) => r.key === c.type);
+        const threshold = rule?.thresholdAmount ?? 0;
+        // Preserve the existing ₹ threshold behaviour (missing GSTIN has zero impact and still reports).
+        if (threshold > 0 && c.amountImpact > 0 && c.amountImpact < threshold && !["duplicate_exact", "gst_error", "arithmetic"].includes(c.type)) continue;
+        totalImpact += c.amountImpact;
+        candidateMap.set(`${inv.id}:${c.key}`, {
+          invoiceId: inv.id,
+          fingerprint: c.key,
+          values: {
+            supplierId: inv.supplierId ?? null, supplierName: inv.supplierName,
             type: c.type, severity: c.severity, title: c.title, description: c.description,
             expectedValue: c.expectedValue, actualValue: c.actualValue, amountImpact: String(c.amountImpact.toFixed(2)),
-            status: "open", evidence: c.evidence as any,
-          });
+            evidence: c.evidence,
+          },
+        });
+      }
+    }
+    const candidates = [...candidateMap.values()];
+
+    await db.transaction(async (tx) => {
+      // Serialise re-audits for the same organisation so two retries cannot insert duplicates.
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${orgId}, 0))`);
+
+      const invoiceIds = [...new Set(candidates.map((c) => c.invoiceId))];
+      const existing = invoiceIds.length
+        ? await tx.select().from(findings).where(and(eq(findings.orgId, orgId), inArray(findings.invoiceId, invoiceIds)))
+        : [];
+      const byFingerprint = new Map(existing
+        .filter((f) => f.fingerprint)
+        .map((f) => [`${f.invoiceId}:${f.fingerprint}`, f]));
+      // Best-effort adoption of findings created before fingerprints existed.
+      // Prefer reviewed/commented rows so a confirmed/dismissed finding is not lost.
+      const legacyByTitle = new Map<string, typeof existing[number]>();
+      for (const f of existing.filter((f) => !f.fingerprint)) {
+        const key = `${f.invoiceId}:${f.type}:${f.title}`;
+        const prev = legacyByTitle.get(key);
+        const score = (x: typeof f) => (x.status !== "open" ? 4 : 0) + (x.comment ? 2 : 0) + (x.dismissReason ? 2 : 0) + (Number(x.recoveredAmount) > 0 ? 1 : 0);
+        if (!prev || score(f) >= score(prev)) legacyByTitle.set(key, f);
+      }
+
+      const keptIds: string[] = [];
+      const toInsert: (typeof findings.$inferInsert)[] = [];
+      for (const c of candidates) {
+        const key = `${c.invoiceId}:${c.fingerprint}`;
+        const current = byFingerprint.get(key) || legacyByTitle.get(`${c.invoiceId}:${c.values.type}:${c.values.title}`);
+        if (current) {
+          keptIds.push(current.id);
+          // Update evidence but never reset human review fields/status/comments.
+          await tx.update(findings).set({ ...c.values, fingerprint: c.fingerprint, updatedAt: new Date() }).where(eq(findings.id, current.id));
+        } else {
+          const id = randomUUID();
+          keptIds.push(id);
+          toInsert.push({ id, orgId, invoiceId: c.invoiceId, fingerprint: c.fingerprint, ...c.values, status: "open" });
         }
       }
+
+      // Only stale open auto-findings are removed. Confirmed/dismissed/recovered findings stay.
+      await tx.delete(findings).where(and(
+        eq(findings.orgId, orgId),
+        eq(findings.status, "open"),
+        keptIds.length ? notInArray(findings.id, keptIds) : sql`true`,
+      ));
+
       const batchSize = 500;
-      for (let offset = 0; offset < findingsToInsert.length; offset += batchSize) {
-        await tx.insert(findings).values(findingsToInsert.slice(offset, offset + batchSize));
+      for (let offset = 0; offset < toInsert.length; offset += batchSize) {
+        await tx.insert(findings).values(toInsert.slice(offset, offset + batchSize));
       }
-      const invoiceIds = ctx.invList.map((invoice) => invoice.id);
-      for (let offset = 0; offset < invoiceIds.length; offset += batchSize) {
+      created = toInsert.length;
+      const allInvoiceIds = ctx.invList.map((invoice) => invoice.id);
+      for (let offset = 0; offset < allInvoiceIds.length; offset += batchSize) {
         await tx.update(invoices).set({ status: "audited" })
-          .where(inArray(invoices.id, invoiceIds.slice(offset, offset + batchSize)));
+          .where(inArray(invoices.id, allInvoiceIds.slice(offset, offset + batchSize)));
       }
       await tx.update(auditRuns).set({ status: "completed", findingsCreated: created }).where(eq(auditRuns.id, runId));
     });
