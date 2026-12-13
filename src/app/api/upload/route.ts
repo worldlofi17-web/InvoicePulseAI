@@ -11,7 +11,7 @@ import { logActivity, rateLimited } from "@/lib/auth";
 import { runAuditForOrg } from "@/lib/audit-db";
 import { parseMoney } from "@/lib/utils";
 import { findOrCreateSupplier, loadSuppliersByName } from "@/lib/supplier-match";
-import { parseCSV, pick } from "@/lib/csv";
+import { invoiceGroups, pick } from "@/lib/csv";
 
 export const runtime = "nodejs";
 
@@ -85,10 +85,15 @@ export async function POST(req: Request) {
   await db.insert(documents).values({ id: dId, ...({ ...baseDoc, status: "failed", errorMessage: "This file looks corrupt or password-protected. Try a fresh export without a password." }) });
   const d = (await db.select().from(documents).where(eq(documents.id, dId)).limit(1))[0]; results.push({ ...d, message: "Couldn't read this file. Try a clearer scan or upload again." }); continue; }
         const dup = (await db.select().from(documents).where(and(eq(documents.orgId, org.id), eq(documents.fileHash, hash))).limit(1))[0];
-        if (dup) { const dId = randomUUID();
-  await db.insert(documents).values({ id: dId, ...({ ...baseDoc, status: "failed", errorMessage: `Duplicate upload — identical file was already received as “${dup.fileName}”.` }) });
-  const d = (await db.select().from(documents).where(eq(documents.id, dId)).limit(1))[0]; results.push({ ...d, message: "Duplicate file detected by hash — skipped." }); continue; }
-        if (invCount + invoicesCreatedThisRequest >= org.pilotLimit) {
+        if (dup) {
+          const message = "Identical bytes already uploaded as " + dup.fileName + ".";
+          const skipped = { id: randomUUID(), ...baseDoc, status: "skipped", errorMessage: message };
+          await db.insert(documents).values(skipped);
+          results.push({ ...skipped, skipReason: "duplicate file", message });
+          continue;
+        }
+        const isCsv = /csv|text\/plain/i.test(file.type) || /\.csv$/i.test(safe);
+        if (!isCsv && invCount + invoicesCreatedThisRequest >= org.pilotLimit) {
           const dId = randomUUID();
   await db.insert(documents).values({ id: dId, ...({ ...baseDoc, status: "failed", errorMessage: `Free Pilot limit (${org.pilotLimit}) reached. Contact pilot@zeram.online to continue.` }) });
   const d = (await db.select().from(documents).where(eq(documents.id, dId)).limit(1))[0]; results.push({ ...d, message: "Pilot limit reached." }); continue;
@@ -100,18 +105,26 @@ export async function POST(req: Request) {
   const doc = (await db.select().from(documents).where(eq(documents.id, docId)).limit(1))[0];
 
         // CSV path
-        if (/csv|text\/plain/i.test(file.type) || /\.csv$/i.test(safe)) {
-          const text = buf.toString("utf-8");
-          const rows = parseCSV(text);
-          const groups = new Map<string, Record<string, string>[]>();
-          for (const r of rows) { const key = `${pick(r, "supplier_name", "supplier", "vendor") || "Unknown supplier"}|${pick(r, "invoice_number", "invoice_no", "invoice") || "CSV-" + Math.random().toString(36).slice(2, 7)}`; groups.set(key, [...(groups.get(key) || []), r]); }
+        if (isCsv) {
+          let groups;
+          try {
+            groups = invoiceGroups(buf.toString("utf-8"));
+          } catch (error) {
+            const message = errorMessage(error);
+            await db.update(documents).set({ status: "failed", errorMessage: message }).where(eq(documents.id, doc.id));
+            results.push({ ...doc, status: "failed", message, importedCount: 0, skippedCount: 0 });
+            continue;
+          }
           let createdCount = 0; let duplicateCount = 0; const rowErrors: string[] = [];
           for (const [, grows] of groups) {
             const first = grows[0];
-            const supplierName = (pick(first, "supplier_name", "supplier", "vendor") || "Unknown supplier").trim();
-            const invNo = pick(first, "invoice_number", "invoice_no", "invoice") || `CSV-${Date.now()}`;
-            const invoiceDate = pick(first, "invoice_date", "date") || null;
-            const lines = grows.map((r) => { const qty = parseMoney(pick(r, "qty", "quantity") || "1"); const rate = parseMoney(pick(r, "rate", "unit_price", "price")); return { description: pick(r, "description", "item", "item_name") || "Item", qty, unit: pick(r, "unit") || "pcs", rate, taxRate: parseMoney(pick(r, "tax_rate", "gst_rate", "tax") || "18"), amount: Math.round(qty * rate * 100) / 100 }; });
+            const supplierName = first.supplier_name;
+            const invNo = first.invoice_number;
+            const invoiceDate = first.invoice_date || null;
+            const lines = grows.map((r) => {
+              const qty = parseMoney(r.qty), rate = parseMoney(r.rate);
+              return { description: r.description, qty, unit: r.unit || "pcs", rate, taxRate: parseMoney(r.tax_rate), amount: Math.round(qty * rate * 100) / 100 };
+            });
             const subtotal = lines.reduce((s, l) => s + l.amount, 0);
             const taxTotal = Math.round(lines.reduce((s, l) => s + l.amount * (l.taxRate / 100), 0) * 100) / 100;
             try {
@@ -145,12 +158,15 @@ export async function POST(req: Request) {
           const parts = [
             createdCount ? `Imported ${createdCount} invoice(s) from CSV.` : "",
             duplicateCount ? `Skipped ${duplicateCount} duplicate invoice(s) — no new invoice or pilot slot used.` : "",
-            rowErrors.length ? `Skipped ${rowErrors.length} row(s): ${rowErrors.slice(0, 3).join("; ")}` : "",
+            rowErrors.length ? `Failed to import ${rowErrors.length} row(s): ${rowErrors.slice(0, 3).join("; ")}` : "",
           ].filter(Boolean);
           const status = createdCount ? "audited" : duplicateCount && !rowErrors.length ? "skipped" : "failed";
           const message = parts.length ? parts.join(" ") : "No invoice rows found in this CSV. Check the header row (supplier_name, invoice_number, description, qty, rate).";
           await db.update(documents).set({ status, errorMessage: createdCount ? null : message }).where(eq(documents.id, doc.id));
-          results.push({ ...doc, status, message });
+          results.push({
+            ...doc, status, message, importedCount: createdCount, skippedCount: duplicateCount,
+            ...(status === "skipped" ? { skipReason: "duplicate invoice" } : {}),
+          });
           continue;
         }
 
@@ -183,7 +199,9 @@ export async function POST(req: Request) {
     }
     await logActivity(org.id, user.id, user.name, "document.uploaded", "document", null, { files: files.length });
     if (auditNeeded) { try { await runAuditForOrg(org.id, user.id); } catch {} }
-    return ok({ results });
+    const [{ value: pilotUsage }] = await db.select({ value: count() }).from(invoices)
+      .where(and(eq(invoices.orgId, org.id), isNull(invoices.deletedAt)));
+    return ok({ results, pilotUsage });
   });
 }
 

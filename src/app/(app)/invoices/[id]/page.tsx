@@ -18,7 +18,8 @@ export default async function InvoiceDetail({ params }: { params: Promise<{ id: 
   if (!rows[0]) notFound();
   const inv = rows[0];
   const lines = await db.select().from(invoiceLines).where(eq(invoiceLines.invoiceId, id));
-  const invFindings = await db.select().from(findings).where(eq(findings.invoiceId, id)).orderBy(findings.amountImpact);
+  const invFindings = (await db.select().from(findings).where(eq(findings.invoiceId, id)).orderBy(findings.amountImpact))
+    .filter(f => !f.deletedAt && f.status !== "superseded");
   const conf = (inv.confidence || {}) as Record<string, number>;
   const low = Object.entries(conf).filter(([, v]) => v < 80);
 

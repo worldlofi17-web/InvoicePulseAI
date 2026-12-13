@@ -1,13 +1,14 @@
 import { randomUUID } from "crypto";
 import { db } from "@/db";
 import { invoices, invoiceLines, purchaseOrders, poLines, contractRates, suppliers, rules, findings, auditRuns } from "@/db/schema";
-import { eq, and, isNull, inArray, notInArray, sql } from "drizzle-orm";
+import { eq, and, isNull, inArray, notInArray, sql, ne } from "drizzle-orm";
+import { pairIndex } from "./near-pairs";
 import { auditInvoice } from "./audit";
 
 export async function loadAuditContext(orgId: string) {
   const activeInvoices = and(eq(invoices.orgId, orgId), isNull(invoices.deletedAt));
   const [invRows, lineRows, poRows, poLineRows, rateRows, ruleRows] = await Promise.all([
-    db.select().from(invoices).where(activeInvoices).orderBy(invoices.invoiceDate),
+    db.select().from(invoices).where(activeInvoices).orderBy(invoices.invoiceDate, invoices.id),
     db.select({ line: invoiceLines }).from(invoiceLines)
       .innerJoin(invoices, eq(invoiceLines.invoiceId, invoices.id)).where(activeInvoices),
     db.select().from(purchaseOrders).where(eq(purchaseOrders.orgId, orgId)),
@@ -18,7 +19,8 @@ export async function loadAuditContext(orgId: string) {
     db.select().from(rules).where(eq(rules.orgId, orgId)),
   ]);
 
-  const invList = invRows.map((inv) => {
+  // The first manual save increments version. Batch audits must leave untouched upload drafts alone.
+  const invList = invRows.filter(inv => !(inv.source === "upload" && inv.status === "needs_review" && inv.version === 1)).map((inv) => {
     const lines = lineRows.filter(({ line }) => line.invoiceId === inv.id).map(({ line: l }) => ({
       description: l.description, qty: Number(l.qty), unit: l.unit, rate: Number(l.rate), taxRate: Number(l.taxRate), amount: Number(l.amount),
     }));
@@ -47,10 +49,11 @@ type FindingValues = {
   expectedValue: string; actualValue: string; amountImpact: string; evidence: Record<string, unknown>;
 };
 
-export async function runAuditForOrg(orgId: string, triggeredBy?: string | null): Promise<{ invoicesAudited: number; findingsCreated: number; totalImpact: number }> {
+export async function runAuditForOrg(orgId: string, triggeredBy?: string | null, preview = false) {
   const ctx = await loadAuditContext(orgId);
   const runId = randomUUID();
-  await db.insert(auditRuns).values({ id: runId, orgId, status: "running", invoicesAudited: ctx.invList.length, triggeredBy: triggeredBy || null });
+  if (!preview) await db.insert(auditRuns).values({ id: runId, orgId, status: "running", invoicesAudited: ctx.invList.length, triggeredBy: triggeredBy || null });
+  const superseded: string[] = [];
   let created = 0; let totalImpact = 0;
   try {
     // Build one candidate per stable business issue. The fingerprint is based on the
@@ -82,10 +85,8 @@ export async function runAuditForOrg(orgId: string, triggeredBy?: string | null)
       // Serialise re-audits for the same organisation so two retries cannot insert duplicates.
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${orgId}, 0))`);
 
-      const invoiceIds = [...new Set(candidates.map((c) => c.invoiceId))];
-      const existing = invoiceIds.length
-        ? await tx.select().from(findings).where(and(eq(findings.orgId, orgId), inArray(findings.invoiceId, invoiceIds)))
-        : [];
+      const existing = await tx.select().from(findings).where(and(eq(findings.orgId, orgId), isNull(findings.deletedAt)));
+      const pairs = pairIndex(ctx.invList, existing);
       const byFingerprint = new Map(existing
         .filter((f) => f.fingerprint)
         .map((f) => [`${f.invoiceId}:${f.fingerprint}`, f]));
@@ -102,12 +103,27 @@ export async function runAuditForOrg(orgId: string, triggeredBy?: string | null)
       const keptIds: string[] = [];
       const toInsert: (typeof findings.$inferInsert)[] = [];
       for (const c of candidates) {
+        if (c.values.type === "duplicate_near") {
+          const pair = pairs.keyFor(c.invoiceId, c.values.evidence, c.values.supplierName);
+          if (!pair) throw new Error("Missing matched invoice for near duplicate");
+          c.fingerprint = pair;
+          const winner = pairs.winners.get(pair);
+          // A historic review may live on the opposite invoice. Keep its orientation and evidence.
+          if (winner) {
+            keptIds.push(winner.id);
+            if (!preview && winner.invoiceId === c.invoiceId && winner.status === "open") {
+              await tx.update(findings).set({ ...c.values, updatedAt: new Date() }).where(eq(findings.id, winner.id));
+            }
+            continue;
+          }
+        }
         const key = `${c.invoiceId}:${c.fingerprint}`;
-        const current = byFingerprint.get(key) || legacyByTitle.get(`${c.invoiceId}:${c.values.type}:${c.values.title}`);
+        const current = byFingerprint.get(key) || (c.values.type !== "duplicate_near" && legacyByTitle.get(`${c.invoiceId}:${c.values.type}:${c.values.title}`));
         if (current) {
           keptIds.push(current.id);
           // Update evidence but never reset human review fields/status/comments.
-          await tx.update(findings).set({ ...c.values, fingerprint: c.fingerprint, updatedAt: new Date() }).where(eq(findings.id, current.id));
+          if (!preview) await tx.update(findings).set({ ...c.values, fingerprint: c.fingerprint, updatedAt: new Date(),
+            ...(current.status === "superseded" ? { status: "open" } : {}) }).where(eq(findings.id, current.id));
         } else {
           const id = randomUUID();
           keptIds.push(id);
@@ -115,9 +131,20 @@ export async function runAuditForOrg(orgId: string, triggeredBy?: string | null)
         }
       }
 
-      // Only stale open auto-findings are removed. Confirmed/dismissed/recovered findings stay.
+      const kept = new Set(keptIds);
+      for (const f of existing) {
+        if (f.type === "duplicate_near" && f.status === "open" && !kept.has(f.id)) superseded.push(f.id);
+      }
+      if (preview) return;
+      if (superseded.length) {
+        await tx.update(findings).set({ status: "superseded", updatedAt: new Date() })
+          .where(and(eq(findings.orgId, orgId), eq(findings.status, "open"), inArray(findings.id, superseded)));
+      }
+      // Never delete near pairs or annotated/reviewed findings during stale cleanup.
       await tx.delete(findings).where(and(
         eq(findings.orgId, orgId),
+        ne(findings.type, "duplicate_near"), isNull(findings.deletedAt),
+        isNull(findings.comment), isNull(findings.dismissReason), eq(findings.recoveredAmount, "0"),
         eq(findings.status, "open"),
         keptIds.length ? notInArray(findings.id, keptIds) : sql`true`,
       ));
@@ -135,8 +162,9 @@ export async function runAuditForOrg(orgId: string, triggeredBy?: string | null)
       await tx.update(auditRuns).set({ status: "completed", findingsCreated: created }).where(eq(auditRuns.id, runId));
     });
   } catch (e) {
+    if (preview) throw e;
     try { await db.update(auditRuns).set({ status: "failed", findingsCreated: created, errorMessage: e instanceof Error ? e.message : "Audit failed" }).where(eq(auditRuns.id, runId)); } catch {}
     throw e;
   }
-  return { invoicesAudited: ctx.invList.length, findingsCreated: created, totalImpact };
+  return { invoicesAudited: ctx.invList.length, findingsCreated: created, totalImpact, superseded };
 }
