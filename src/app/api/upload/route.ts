@@ -11,7 +11,7 @@ import { logActivity, rateLimited } from "@/lib/auth";
 import { runAuditForOrg } from "@/lib/audit-db";
 import { parseMoney } from "@/lib/utils";
 import { findOrCreateSupplier, loadSuppliersByName } from "@/lib/supplier-match";
-import { parseCSV, pick } from "@/lib/csv";
+import { invoiceGroups, pick } from "@/lib/csv";
 
 export const runtime = "nodejs";
 
@@ -106,17 +106,25 @@ export async function POST(req: Request) {
 
         // CSV path
         if (isCsv) {
-          const text = buf.toString("utf-8");
-          const rows = parseCSV(text);
-          const groups = new Map<string, Record<string, string>[]>();
-          for (const r of rows) { const key = `${pick(r, "supplier_name", "supplier", "vendor") || "Unknown supplier"}|${pick(r, "invoice_number", "invoice_no", "invoice") || "CSV-" + Math.random().toString(36).slice(2, 7)}`; groups.set(key, [...(groups.get(key) || []), r]); }
+          let groups;
+          try {
+            groups = invoiceGroups(buf.toString("utf-8"));
+          } catch (error) {
+            const message = errorMessage(error);
+            await db.update(documents).set({ status: "failed", errorMessage: message }).where(eq(documents.id, doc.id));
+            results.push({ ...doc, status: "failed", message, importedCount: 0, skippedCount: 0 });
+            continue;
+          }
           let createdCount = 0; let duplicateCount = 0; const rowErrors: string[] = [];
           for (const [, grows] of groups) {
             const first = grows[0];
-            const supplierName = (pick(first, "supplier_name", "supplier", "vendor") || "Unknown supplier").trim();
-            const invNo = pick(first, "invoice_number", "invoice_no", "invoice") || `CSV-${Date.now()}`;
-            const invoiceDate = pick(first, "invoice_date", "date") || null;
-            const lines = grows.map((r) => { const qty = parseMoney(pick(r, "qty", "quantity") || "1"); const rate = parseMoney(pick(r, "rate", "unit_price", "price")); return { description: pick(r, "description", "item", "item_name") || "Item", qty, unit: pick(r, "unit") || "pcs", rate, taxRate: parseMoney(pick(r, "tax_rate", "gst_rate", "tax") || "18"), amount: Math.round(qty * rate * 100) / 100 }; });
+            const supplierName = first.supplier_name;
+            const invNo = first.invoice_number;
+            const invoiceDate = first.invoice_date || null;
+            const lines = grows.map((r) => {
+              const qty = parseMoney(r.qty), rate = parseMoney(r.rate);
+              return { description: r.description, qty, unit: r.unit || "pcs", rate, taxRate: parseMoney(r.tax_rate), amount: Math.round(qty * rate * 100) / 100 };
+            });
             const subtotal = lines.reduce((s, l) => s + l.amount, 0);
             const taxTotal = Math.round(lines.reduce((s, l) => s + l.amount * (l.taxRate / 100), 0) * 100) / 100;
             try {

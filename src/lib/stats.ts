@@ -2,13 +2,15 @@ import { db } from "@/db";
 import { findings, invoices } from "@/db/schema";
 import { eq, and, isNull, gte } from "drizzle-orm";
 import { typeLabel } from "./utils";
+import { pairIndex } from "./near-pairs";
 
 export async function getStats(orgId: string, range = "all") {
-  const [allFindings, allInvoices] = await Promise.all([
+  const [rows, allInvoices] = await Promise.all([
     db.select().from(findings).where(and(eq(findings.orgId, orgId), isNull(findings.deletedAt))),
-    db.select({ id: invoices.id, invoiceDate: invoices.invoiceDate }).from(invoices)
+    db.select({ id: invoices.id, invoiceDate: invoices.invoiceDate, supplierName: invoices.supplierName, invoiceNumber: invoices.invoiceNumber }).from(invoices)
       .where(and(eq(invoices.orgId, orgId), isNull(invoices.deletedAt))),
   ]);
+  const allFindings = pairIndex(allInvoices, rows).visible;
   const invMap = new Map(allInvoices.map((i) => [i.id, i]));
   let filtered = allFindings;
   if (range !== "all") {

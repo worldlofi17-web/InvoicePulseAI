@@ -3,6 +3,7 @@ import { PgDialect, type PgTable } from "drizzle-orm/pg-core";
 import { getTableColumns, type SQL } from "drizzle-orm";
 import { documents, invoiceLines, invoices } from "@/db/schema";
 import { POST } from "@/app/api/upload/route";
+import { findOrCreateSupplier } from "@/lib/supplier-match";
 
 const { org, rows } = vi.hoisted(() => ({
   org: { id: "test-org", pilotLimit: 100 },
@@ -17,7 +18,7 @@ vi.mock("@/lib/auth", () => ({
 vi.mock("@/lib/audit-db", () => ({ runAuditForOrg: async () => {} }));
 vi.mock("@/lib/supplier-match", () => ({
   loadSuppliersByName: async () => new Map(),
-  findOrCreateSupplier: async () => ({ id: "test-supplier" }),
+  findOrCreateSupplier: vi.fn(async () => ({ id: "test-supplier" })),
 }));
 vi.mock("fs/promises", () => ({ mkdir: async () => {}, writeFile: async () => {} }));
 
@@ -68,9 +69,10 @@ const original = "Synthetic Supplier,QA-001,2026-01-01,First item,1,50\n";
 const changed = original.replace("First item", "Edited description");
 const newRow = "Synthetic Supplier,QA-002,2026-01-02,Second item,1,75\n";
 
-async function upload(name: string, content: string) {
+async function upload(name: string, content: string, extra?: string) {
   const form = new FormData();
   form.append("files", new File([content], name, { type: "text/csv" }));
+  if (extra) form.append("files", new File([extra], "good.csv", { type: "text/csv" }));
   const response = await POST(new Request("http://localhost/api/upload", { method: "POST", body: form }));
   expect(response.status).toBe(200);
   return response.json();
@@ -83,12 +85,36 @@ function expectUsage(actualUsage: number, invoiceNumbers: string[]) {
 }
 
 beforeEach(() => {
+  vi.clearAllMocks();
   org.pilotLimit = 100;
   rows.clear();
   for (const table of [documents, invoices, invoiceLines]) rows.set(table, []);
 });
 
+it("keeps unreadable PDFs as manual review drafts", async () => {
+  const form = new FormData();
+  form.append("files", new File(["%PDF-1.4\n%%EOF"], "scan.pdf", { type: "application/pdf" }));
+  const response = await POST(new Request("http://localhost/api/upload", { method: "POST", body: form }));
+  expect((await response.json()).results).toMatchObject([{ status: "needs_review" }]);
+  expect(rows.get(invoices)).toMatchObject([{status:"needs_review", source:"upload"}]);
+});
+
 describe("CSV upload", () => {
+  it("isolates invalid files and honors BOM and aliases with one slot left", async () => {
+    org.pilotLimit = 1;
+    const good = "\uFEFFvendor,invoice,date,item,quantity,price\n" + original;
+    const { results, pilotUsage } = await upload("bad.csv", "wrong_column\nx", good);
+    expect(results).toMatchObject([{status:"failed", message: expect.stringMatching(/Missing required columns: supplier_name/)}, {status:"audited"}]);
+    expect(findOrCreateSupplier).toHaveBeenCalledTimes(1);
+    expectUsage(pilotUsage, ["QA-001"]);
+    expectUsage((await upload("copy.csv", good)).pilotUsage, ["QA-001"]);
+  });
+  it.each(["", "abc", "12oops", "-1"])("rejects a late invalid rate %s before writes", async rate => {
+    const { results, pilotUsage } = await upload("bad.csv", header + original + newRow.replace("75", rate));
+    expect(results[0].message).toMatch(/Row 3.*rate/);
+    expect(findOrCreateSupplier).not.toHaveBeenCalled();
+    expectUsage(pilotUsage, []);
+  });
   it("imports a new invoice and returns its committed pilot usage", async () => {
     const { results, pilotUsage } = await upload("original.csv", header + original);
     expect(results).toMatchObject([{ status: "audited", importedCount: 1, skippedCount: 0 }]);

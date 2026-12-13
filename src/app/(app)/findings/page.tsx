@@ -1,3 +1,4 @@
+import { ne } from "drizzle-orm";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Search, ArrowRight } from "lucide-react";
@@ -18,7 +19,7 @@ export default async function FindingsPage({ searchParams }: { searchParams: Pro
   const q = sp.q || "", type = sp.type || "", sev = sp.severity || "", status = sp.status || "", supplier = sp.supplier || "";
   const page = Math.max(1, parseInt(sp.page || "1")); const limit = 20;
   const sort = sp.sort || "amount";
-  const conds: any[] = [eq(findings.orgId, org.id), isNull(findings.deletedAt)];
+  const conds: any[] = [eq(findings.orgId, org.id), isNull(findings.deletedAt), ne(findings.status, "superseded")];
   if (type) conds.push(eq(findings.type, type));
   if (sev) conds.push(eq(findings.severity, sev));
   if (status) conds.push(eq(findings.status, status));

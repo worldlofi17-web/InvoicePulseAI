@@ -99,7 +99,7 @@ export function auditInvoice(
       description: `Same supplier, same total (₹${inv.grandTotal.toLocaleString("en-IN")}) within a week and a very similar invoice number (${cand.invoiceNumber} vs ${inv.invoiceNumber}). Verify before paying.`,
       expectedValue: "Distinct invoice number for each delivery", actualValue: `${cand.invoiceNumber} (₹${cand.grandTotal.toLocaleString("en-IN")}, ${cand.invoiceDate || "—"}) vs ${inv.invoiceNumber}`,
       amountImpact: round2(inv.grandTotal),
-      evidence: { invoice: { number: inv.invoiceNumber, date: inv.invoiceDate, total: inv.grandTotal }, matchedInvoice: { number: cand.invoiceNumber, date: cand.invoiceDate, total: cand.grandTotal } },
+      evidence: { invoice: { number: inv.invoiceNumber, date: inv.invoiceDate, total: inv.grandTotal }, matchedInvoice: { id: cand.id, number: cand.invoiceNumber, date: cand.invoiceDate, total: cand.grandTotal } },
     });
   }
 
