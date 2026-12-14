@@ -12,6 +12,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
   const sp = await searchParams; const range = sp.range || "all";
   const cur = await getCurrentUser(); if (!cur) redirect("/login?next=/reports");
   if (!cur.org) redirect("/login");
+  if (cur.org.workspace === "simple") redirect("/invoices");
   const s = await getStats(cur.org.id, range);
   const recoveredPct = s.totalLeakage > 0 ? Math.round((s.recovered / Math.max(1, s.totalLeakage)) * 100) : 0;
 
@@ -49,7 +50,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
             </div>
           </section>
           <section className="panel rounded-2xl p-5">
-            <h2 className="flex items-center gap-2 font-semibold"><IndianRupee className="h-4 w-4 text-teal-500" /> Highest-impact findings</h2>
+            <h2 className="flex items-center gap-2 font-semibold"><IndianRupee className="h-4 w-4 text-brand-500" /> Highest-impact findings</h2>
             <ul className="mt-3 divide-y divide-[var(--border)]">
               {[...s.allFindings].sort((a, b) => Number(b.amountImpact) - Number(a.amountImpact)).slice(0, 10).map((f) => (
                 <li key={f.id}><Link href={`/findings/${f.id}`} className="flex flex-wrap items-center gap-3 py-3 hover:opacity-80"><span className="min-w-0 flex-1"><span className="block truncate font-medium">{f.title}</span><span className="text-xs muted">{typeLabel(f.type)} · {f.supplierName || ""}</span></span><SeverityBadge severity={f.severity} /><span className="font-semibold tabular-nums">{formatINR(f.amountImpact)}</span></Link></li>

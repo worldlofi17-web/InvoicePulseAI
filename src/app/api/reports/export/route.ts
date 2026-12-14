@@ -4,6 +4,7 @@ import { logActivity } from "@/lib/auth";
 
 export async function GET(req: Request) {
   return withAuth(async ({ org, user }) => {
+    if (org.workspace === "simple") return Response.json({error:"Unavailable in Simple invoicing."},{status:403});
     const url = new URL(req.url); const format = url.searchParams.get("format") || "csv";
     const { allFindings: f, invoicesAudited: invCount, openPotential: total } = await getStats(org.id);
     f.sort((a, b) => Number(a.amountImpact) - Number(b.amountImpact));

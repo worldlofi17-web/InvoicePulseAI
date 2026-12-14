@@ -50,7 +50,7 @@ export default function MailSettings() {
   return (
     <div className="space-y-4">
       <section className="panel rounded-2xl p-5" aria-label="SMTP settings">
-        <h2 className="flex items-center gap-2 font-semibold"><Mail className="h-4 w-4 text-teal-500" /> Email setup</h2>
+        <h2 className="flex items-center gap-2 font-semibold"><Mail className="h-4 w-4 text-brand-500" /> Email setup</h2>
         <p className="mt-1 text-sm muted">Enter the SMTP settings for your email provider to send messages from your own account.</p>
         <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           <div><label className="mb-1 block text-xs font-medium muted">SMTP Host</label><input className="input-app" placeholder="smtp.gmail.com" value={s.smtpHost} onChange={(e) => setS({ ...s, smtpHost: e.target.value })} /></div>
@@ -72,7 +72,7 @@ export default function MailSettings() {
       </section>
 
       <section className="panel rounded-2xl p-5" aria-label="Send mail">
-        <h2 className="flex items-center gap-2 font-semibold"><BellRing className="h-4 w-4 text-teal-500" /> Send an email or payment reminder</h2>
+        <h2 className="flex items-center gap-2 font-semibold"><BellRing className="h-4 w-4 text-brand-500" /> Send an email or payment reminder</h2>
         <p className="mt-1 text-sm muted">Write your own message or choose a payment reminder template.</p>
         <div className="mt-3 flex flex-wrap gap-2">
           <button className="btn-ghost !py-1.5 !text-xs" onClick={() => applyTemplate("reminder")}>Payment reminder template</button>

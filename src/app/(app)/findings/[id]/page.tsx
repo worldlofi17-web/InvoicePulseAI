@@ -31,7 +31,7 @@ export default async function FindingDetail({ params }: { params: Promise<{ id: 
 
   return (
     <div className="space-y-6">
-      <Link href="/findings" className="text-sm font-medium text-teal-500 hover:underline">← All findings</Link>
+      <Link href="/findings" className="text-sm font-medium text-brand-500 hover:underline">← All findings</Link>
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="max-w-3xl">
           <div className="flex flex-wrap items-center gap-2"><span className="text-xs font-semibold uppercase tracking-widest muted">{typeLabel(f.type)}</span><SeverityBadge severity={f.severity} /><StatusBadge status={f.status} /></div>
@@ -73,7 +73,7 @@ export default async function FindingDetail({ params }: { params: Promise<{ id: 
             })}
             {!lines.length && <li className="text-sm muted">No line items extracted yet — open the invoice to add them.</li>}
           </ul>
-          {inv && <Link href={`/invoices/${inv.id}`} className="mt-4 inline-block text-sm font-semibold text-teal-500 hover:underline">Open invoice →</Link>}
+          {inv && <Link href={`/invoices/${inv.id}`} className="mt-4 inline-block text-sm font-semibold text-brand-500 hover:underline">Open invoice →</Link>}
         </div>
 
         <div className="panel rounded-2xl p-5">
@@ -103,7 +103,7 @@ export default async function FindingDetail({ params }: { params: Promise<{ id: 
               {rates.map((r) => {
                 const hot = highlightDesc && r.itemName.toLowerCase().includes(highlightDesc.toLowerCase());
                 return (
-                  <li key={r.id} className={`rounded-xl border px-3 py-2 text-sm ${hot ? "border-teal-500/40 bg-teal-500/[0.07]" : "border-app panel2"}`}>
+                  <li key={r.id} className={`rounded-xl border px-3 py-2 text-sm ${hot ? "border-brand-500/40 bg-brand-500/[0.07]" : "border-app panel2"}`}>
                     <div className="flex justify-between gap-2"><span className="font-medium">{r.itemName}</span><span className="tabular-nums font-semibold">{formatINR2(r.agreedRate)}</span></div>
                     <div className="text-xs muted tabular-nums">GST {r.gstRate ?? "—"}% · {formatDate(r.validFrom)} – {formatDate(r.validTo)}</div>
                   </li>

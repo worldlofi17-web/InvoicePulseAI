@@ -27,7 +27,7 @@ export default function LandingPage() {
         <section className="grid items-center gap-12 py-16 lg:grid-cols-2 lg:py-24">
           <div>
             <div className="inline-flex items-center gap-2 rounded-full border border-app panel2 px-3 py-1 text-xs font-medium muted">
-              <span className="h-1.5 w-1.5 rounded-full bg-teal-500" /> AuditPulse AI’s sibling · Second product from ZERAM
+              <span className="h-1.5 w-1.5 rounded-full bg-brand-500" /> AuditPulse AI’s sibling · Second product from ZERAM
             </div>
             <h1 className="mt-6 text-[clamp(2.4rem,5vw,4rem)] font-bold leading-[1.05] tracking-tight">Find the invoices<br />that cost you money.</h1>
             <p className="mt-5 max-w-xl text-lg leading-relaxed muted">
@@ -38,9 +38,9 @@ export default function LandingPage() {
               <Link href="/login" className="btn-ghost !px-6 !py-3 text-base">Sign in</Link>
             </div>
             <div className="mt-8 flex flex-wrap gap-x-6 gap-y-2 text-sm muted">
-              <span className="inline-flex items-center gap-1.5"><ShieldCheck className="h-4 w-4 text-teal-500" /> 100 invoices free</span>
-              <span className="inline-flex items-center gap-1.5"><Scale className="h-4 w-4 text-teal-500" /> Evidence for every finding</span>
-              <span className="inline-flex items-center gap-1.5"><BellRing className="h-4 w-4 text-teal-500" /> Send payment reminders from your own email account</span>
+              <span className="inline-flex items-center gap-1.5"><ShieldCheck className="h-4 w-4 text-brand-500" /> 100 invoices free</span>
+              <span className="inline-flex items-center gap-1.5"><Scale className="h-4 w-4 text-brand-500" /> Evidence for every finding</span>
+              <span className="inline-flex items-center gap-1.5"><BellRing className="h-4 w-4 text-brand-500" /> Send payment reminders from your own email account</span>
             </div>
           </div>
 
@@ -64,7 +64,7 @@ export default function LandingPage() {
             </div>
             <div className="mt-5 grid grid-cols-3 gap-3 text-center">
               <div className="rounded-xl border border-app p-3"><p className="text-lg font-bold tabular-nums">34</p><p className="text-[11px] muted uppercase tracking-wide">Invoices audited</p></div>
-              <div className="rounded-xl border border-app p-3"><p className="text-lg font-bold tabular-nums text-teal-500">{formatINR(52300)}</p><p className="text-[11px] muted uppercase tracking-wide">Recovered</p></div>
+              <div className="rounded-xl border border-app p-3"><p className="text-lg font-bold tabular-nums text-brand-500">{formatINR(52300)}</p><p className="text-[11px] muted uppercase tracking-wide">Recovered</p></div>
               <div className="rounded-xl border border-app p-3"><p className="text-lg font-bold tabular-nums">2</p><p className="text-[11px] muted uppercase tracking-wide">Duplicates blocked</p></div>
             </div>
             <p className="mt-4 text-xs muted">Illustrative figures. Your workspace starts empty — upload invoices or import a CSV to see your own report.</p>
@@ -74,7 +74,7 @@ export default function LandingPage() {
         <section className="grid gap-4 pb-20 sm:grid-cols-2 lg:grid-cols-4">
           {FEATURES.map((f) => (
             <article key={f.title} className="panel rounded-2xl p-6">
-              <f.icon className="h-6 w-6 text-teal-500" />
+              <f.icon className="h-6 w-6 text-brand-500" />
               <h2 className="mt-4 font-semibold">{f.title}</h2>
               <p className="mt-2 text-sm leading-relaxed muted">{f.body}</p>
             </article>
@@ -89,7 +89,7 @@ export default function LandingPage() {
             </div>
             <ol className="space-y-3 text-sm">
               {["Upload invoices, POs and rate cards", "AI extracts fields with confidence scores — you correct low-confidence values", "Rules check duplicates, rates, quantities, totals and GST", "Confirm, dispute or recover — every action is logged"].map((s, i) => (
-                <li key={s} className="flex gap-3"><span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-teal-500/15 text-xs font-bold text-teal-500">{i + 1}</span><span>{s}</span></li>
+                <li key={s} className="flex gap-3"><span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-brand-500/15 text-xs font-bold text-brand-500">{i + 1}</span><span>{s}</span></li>
               ))}
             </ol>
           </div>

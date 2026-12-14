@@ -9,6 +9,7 @@ import { runAuditForOrg } from "@/lib/audit-db";
 
 export async function GET() {
   return withAuth(async ({ org }) => {
+    if (org.workspace === "simple") return Response.json({error:"Unavailable in Simple invoicing."},{status:403});
     const rates = await db.select({ rate: contractRates, supplierName: suppliers.name }).from(contractRates).leftJoin(suppliers, eq(contractRates.supplierId, suppliers.id)).where(eq(contractRates.orgId, org.id)).orderBy(contractRates.itemName);
     const contractRows = await db.select().from(contracts).where(eq(contracts.orgId, org.id)).orderBy(desc(contracts.createdAt));
     return ok({ rates: rates.map((r) => ({ ...r.rate, supplierName: r.supplierName })), contracts: contractRows });
@@ -16,6 +17,7 @@ export async function GET() {
 }
 export async function POST(req: Request) {
   return withAuth(async ({ org, user }) => {
+    if (org.workspace === "simple") return Response.json({error:"Unavailable in Simple invoicing."},{status:403});
     const b = z.object({ supplierId: z.string().uuid(), itemName: z.string().min(1), agreedRate: z.coerce.number().min(0), gstRate: z.coerce.number().min(0).optional().nullable(), validFrom: z.string().optional().nullable(), validTo: z.string().optional().nullable() }).parse(await req.json());
     const sup = (await db.select().from(suppliers).where(eq(suppliers.id, b.supplierId)).limit(1))[0];
     if (!sup || sup.orgId !== org.id) return ok({ error: "Supplier not found in your organisation." }, 404);

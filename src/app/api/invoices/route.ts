@@ -1,3 +1,4 @@
+import { totals, lineAmount } from "@/lib/totals";
 import { randomUUID } from "crypto";
 import { db } from "@/db";
 import { invoices, invoiceLines } from "@/db/schema";
@@ -11,6 +12,7 @@ import { findOrCreateSupplier, loadSuppliersByName } from "@/lib/supplier-match"
 
 const lineSchema = z.object({ description: z.string().min(1), qty: z.coerce.number().min(0), unit: z.string().default("pcs"), rate: z.coerce.number().min(0), taxRate: z.coerce.number().min(0).max(100).default(18), amount: z.coerce.number().optional() });
 const invSchema = z.object({
+  buyer:z.string().trim().max(120).optional(), recipient:z.union([z.email(),z.literal("")]).optional(), dueDate:z.union([z.iso.date(),z.literal("")]).optional(),
   supplierName: z.string().min(1), supplierGstin: z.string().optional().nullable(), invoiceNumber: z.string().min(1),
   invoiceDate: z.string().optional().nullable(), poNumber: z.string().optional().nullable(), taxType: z.string().optional().nullable(),
   subtotal: z.coerce.number().optional(), taxTotal: z.coerce.number().optional(), grandTotal: z.coerce.number().optional(),
@@ -24,7 +26,7 @@ export async function GET(req: Request) {
     const page = Math.max(1, parseInt(url.searchParams.get("page") || "1")); const limit = Math.min(100, parseInt(url.searchParams.get("limit") || "20"));
     const conds = [eq(invoices.orgId, org.id), isNull(invoices.deletedAt)];
     if (status) conds.push(eq(invoices.status, status));
-    if (q) conds.push(or(like(invoices.invoiceNumber, `%${q}%`), like(invoices.supplierName, `%${q}%`), like(invoices.poNumber, `%${q}%`))!);
+    if (q) conds.push(or(like(invoices.buyer, `%${q}%`),like(invoices.invoiceNumber, `%${q}%`), like(invoices.supplierName, `%${q}%`), like(invoices.poNumber, `%${q}%`))!);
     const [totalRows, rows] = await Promise.all([
       db.select({ c: count() }).from(invoices).where(and(...conds)),
       db.select().from(invoices).where(and(...conds)).orderBy(desc(invoices.invoiceDate), desc(invoices.createdAt)).limit(limit).offset((page - 1) * limit),
@@ -60,11 +62,13 @@ export async function POST(req: Request) {
       const parsed = invSchema.safeParse(item);
       if (!parsed.success) { errors.push(parsed.error.issues[0]?.message || "Invalid invoice"); continue; }
       const d = parsed.data;
+      if(d.dueDate && d.invoiceDate && d.dueDate<d.invoiceDate){errors.push("Due date cannot precede invoice date."); continue;}
       const invoiceDate = d.invoiceDate || null;
-      const lines = d.lines.map((l) => ({ ...l, amount: l.amount ?? Math.round(l.qty * l.rate * 100) / 100 }));
-      const subtotal = d.subtotal ?? lines.reduce((s, l) => s + l.amount, 0);
-      const taxTotal = d.taxTotal ?? Math.round(lines.reduce((s, l) => s + l.amount * (l.taxRate / 100), 0) * 100) / 100;
-      const grandTotal = d.grandTotal ?? Math.round((subtotal + taxTotal) * 100) / 100;
+      const lines = d.lines.map((l) => ({ ...l, amount: l.amount ?? lineAmount(l) }));
+      const calculated = totals(lines);
+      const subtotal = d.subtotal ?? Number(calculated.subtotal);
+      const taxTotal = d.taxTotal ?? Number(calculated.taxTotal);
+      const grandTotal = d.grandTotal ?? Number((subtotal + taxTotal).toFixed(2));
       const duplicate = (await db.select().from(invoices).where(and(
         eq(invoices.orgId, org.id),
         sql`lower(${invoices.supplierName}) = ${d.supplierName.trim().toLowerCase()}`,
@@ -83,14 +87,17 @@ export async function POST(req: Request) {
       const sup = await findOrCreateSupplier(org.id, d.supplierName, d.supplierGstin, supplierByName);
       try {
         const invId = randomUUID();
-  await db.insert(invoices).values({ id: invId, ...({
+  const inv = await db.transaction(async tx => {
+        const [saved] = await tx.insert(invoices).values({ id: invId, ...({
+          buyer:d.buyer||null,recipient:d.recipient||null,dueDate:d.dueDate||null,
           orgId: org.id, supplierId: sup.id, supplierName: d.supplierName, supplierGstin: d.supplierGstin || sup.gstin || null,
           invoiceNumber: d.invoiceNumber, invoiceDate, poNumber: d.poNumber || null, taxType: d.taxType || "CGST+SGST",
           subtotal: String(parseMoney(subtotal)), taxTotal: String(parseMoney(taxTotal)), grandTotal: String(parseMoney(grandTotal)),
           status: "extracted", source: raw?.invoices ? "csv" : "manual", confidence: { supplierName: 90, invoiceNumber: 90, grandTotal: 88, lines: 85 }, createdBy: user.id,
-        }) });
-  const inv = (await db.select().from(invoices).where(eq(invoices.id, invId)).limit(1))[0];
-        for (const l of lines) await db.insert(invoiceLines).values({ invoiceId: inv.id, description: l.description, qty: String(l.qty), unit: l.unit, rate: String(l.rate), taxRate: String(l.taxRate), amount: String(l.amount) });
+        }) }).returning();
+        if (lines.length) await tx.insert(invoiceLines).values(lines.map(l => ({ invoiceId: saved.id, description: l.description, qty: String(l.qty), unit: l.unit, rate: String(l.rate), taxRate: String(l.taxRate), amount: String(l.amount) })));
+        return saved;
+        });
         created.push(inv);
       } catch (e: any) {
         if (e?.code === "23505") skipped.push({ invoiceNumber: d.invoiceNumber, reason: `Invoice ${d.invoiceNumber} from ${d.supplierName} already exists — skipped.` });

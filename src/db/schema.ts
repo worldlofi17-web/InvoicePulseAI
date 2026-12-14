@@ -14,6 +14,7 @@ export const organizations = pgTable("organizations", {
   email: varchar("email", { length: 191 }),
   phone: varchar("phone", { length: 32 }),
   city: varchar("city", { length: 128 }),
+  workspace: varchar("workspace", { length: 20 }).notNull().default("default"),
   industry: varchar("industry", { length: 128 }),
   currency: varchar("currency", { length: 8 }).notNull().default("INR"),
   plan: varchar("plan", { length: 64 }).notNull().default("Free Pilot"),
@@ -100,6 +101,13 @@ export const poLines = pgTable("po_lines", {
 }).enableRLS();
 
 export const invoices = pgTable("invoices", {
+  buyer: text("buyer"),
+  recipient: text("recipient"),
+  sentAt: timestamp("sent_at", { withTimezone: true }),
+  paid: boolean("paid").default(false).notNull(),
+  dueDate: date("due_date", {mode:"string"}),
+  alertEmail: text("alert_email"),
+  alertState: text("alert_state"),
   id: uuid("id").primaryKey(),
   orgId: varchar("organization_id", { length: 36 }).notNull().references(() => organizations.id, { onDelete: "cascade" }),
   supplierId: varchar("supplier_id", { length: 36 }).references(() => suppliers.id, { onDelete: "set null" }),

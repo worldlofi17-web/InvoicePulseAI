@@ -8,7 +8,7 @@ function subscribe(cb: () => void) {
   return () => obs.disconnect();
 }
 const getSnapshot = () => document.documentElement.classList.contains("dark");
-const getServerSnapshot = () => true;
+const getServerSnapshot = () => false;
 
 export function ThemeToggle() {
   const dark = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);

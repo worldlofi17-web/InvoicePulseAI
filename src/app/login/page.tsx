@@ -15,7 +15,7 @@ function Form() {
       const res = await fetch("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password }) });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Couldn't sign in. Please check your email and password.");
-      toast("Welcome back"); router.push(next); router.refresh();
+      toast("Welcome back"); router.replace(/^\/(dashboard|invoices|tracker|settings|findings|contracts|suppliers|reports|system)([/?]|$)/.test(next) ? next : "/dashboard"); router.refresh();
     } catch (err: any) { setError(err.message); } finally { setLoading(false); }
   }
   return (
@@ -31,7 +31,7 @@ function Form() {
             <div><label htmlFor="password" className="mb-1.5 block text-sm font-medium">Password</label><input id="password" type="password" required autoComplete="current-password" className="input-app" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" /></div>
             <button className="btn-primary w-full justify-center !py-3" disabled={loading}>{loading ? "Signing in…" : "Sign in"}</button>
           </form>
-          <p className="mt-5 text-center text-sm muted">New to InvoicePulse? <Link href="/signup" className="font-semibold text-teal-500 hover:underline">Request a free pilot</Link></p>
+          <p className="mt-5 text-center text-sm muted">New to InvoicePulse? <Link href="/signup" className="font-semibold text-brand-500 hover:underline">Request a free pilot</Link></p>
         </div>
         <p className="mt-5 text-center text-xs muted">Protected by rate limiting · Sessions expire securely · InvoicePulse AI by ZERAM</p>
       </div>

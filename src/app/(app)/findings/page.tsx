@@ -37,7 +37,7 @@ export default async function FindingsPage({ searchParams }: { searchParams: Pro
 
   return (
     <div className="space-y-5">
-      <div><h1 className="text-2xl font-bold tracking-tight sm:text-3xl">Findings</h1><p className="mt-1 text-sm muted">Every rupee of leakage, with evidence. Confirm, dismiss with a reason, or mark recovered — actions are version-checked so two reviewers can’t overwrite each other.</p></div>
+      <div><h1 className="text-2xl font-bold tracking-tight sm:text-3xl">{org.workspace==="simple"?"Invoice errors":"Findings"}</h1><p className="mt-1 text-sm muted">Review flagged invoices and open a finding for details.</p></div>
 
       <form method="GET" className="panel grid gap-3 rounded-2xl p-4 sm:grid-cols-2 lg:grid-cols-6" aria-label="Filter findings">
         <div className="relative lg:col-span-2"><Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 muted" /><input name="q" defaultValue={q} placeholder="Search title, supplier…" className="input-app !pl-9" aria-label="Search findings" /></div>
@@ -60,7 +60,7 @@ export default async function FindingsPage({ searchParams }: { searchParams: Pro
               <tbody>
                 {rows.map((f) => (
                   <tr key={f.id} className="border-b border-app row-hover">
-                    <td className="td max-w-sm"><Link href={`/findings/${f.id}`} className="font-medium hover:text-teal-500">{f.title}</Link><div className="truncate text-xs muted">{f.description}</div></td>
+                    <td className="td max-w-sm"><Link href={`/findings/${f.id}`} className="font-medium hover:text-brand-500">{f.title}</Link><div className="truncate text-xs muted">{f.description}</div></td>
                     <td className="td whitespace-nowrap">{f.supplierName || "—"}</td>
                     <td className="td whitespace-nowrap">{typeLabel(f.type)}</td>
                     <td className="td"><SeverityBadge severity={f.severity} /></td>

@@ -6,12 +6,12 @@ import { cx, severityTone } from "@/lib/utils";
 export function Logo({ compact = false }: { compact?: boolean }) {
   return (
     <div className="flex items-center gap-2.5">
-      <div className="grid h-9 w-9 place-items-center rounded-[10px] bg-teal-500 text-[#04211d] shadow-[0_0_0_1px_rgba(45,212,191,.35)]" aria-hidden>
+      <div className="grid h-9 w-9 place-items-center rounded-[10px] bg-accent shadow-sm" aria-hidden>
         <Activity className="h-5 w-5" strokeWidth={2.5} />
       </div>
       {!compact && (
         <div className="leading-tight">
-          <div className="text-[15px] font-bold tracking-tight">InvoicePulse <span className="text-teal-500">AI</span></div>
+          <div className="text-[15px] font-bold tracking-tight">InvoicePulse <span className="text-brand-500">AI</span></div>
           <div className="text-[10px] font-medium uppercase tracking-[0.18em] muted">by ZERAM</div>
         </div>
       )}
@@ -22,7 +22,7 @@ export function Logo({ compact = false }: { compact?: boolean }) {
 export function Badge({ children, tone = "neutral", className }: { children: ReactNode; tone?: string; className?: string }) {
   const tones: Record<string, string> = {
     neutral: "panel2 muted border-app",
-    teal: "bg-teal-500/10 text-teal-600 dark:text-teal-300 border-teal-500/25",
+    teal: "bg-brand-500/10 text-brand-500 border-brand-500/25",
     red: "bg-red-500/10 text-red-600 dark:text-red-300 border-red-500/25",
     amber: "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25",
     green: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25",
@@ -72,7 +72,7 @@ export function Toaster() {
     <div className="fixed bottom-5 right-5 z-[100] space-y-2 no-print" aria-live="polite">
       {items.map((i) => (
         <div key={i.id} className="panel flex max-w-sm items-start gap-2.5 rounded-xl px-4 py-3 shadow-2xl">
-          {i.ok ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-teal-500" /> : <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-500" />}
+          {i.ok ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-brand-500" /> : <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-500" />}
           <p className="text-sm">{i.msg}</p>
         </div>
       ))}

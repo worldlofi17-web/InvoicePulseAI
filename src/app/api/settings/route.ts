@@ -8,6 +8,7 @@ import { runAuditForOrg } from "@/lib/audit-db";
 
 export async function GET() {
   return withAuth(async ({ org }) => {
+    if (org.workspace==="simple") return ok({org,rules:[],members:[],activity:[]});
     const [ruleRows, members, activity] = await Promise.all([
       ensureDefaultRules(org.id).then(() => db.select().from(rules).where(eq(rules.orgId, org.id)).orderBy(rules.ruleKey)),
       db.select({ role: memberships.role, user: { id: users.id, name: users.name, email: users.email } })
@@ -19,6 +20,7 @@ export async function GET() {
 }
 export async function PATCH(req: Request) {
   return withAuth(async ({ org, user, role }) => {
+    if (org.workspace==="simple") return fail("Use email settings for this workspace.",403);
     if (!["owner", "admin"].includes(role)) return fail("Only owners and admins can change settings.", 403);
     const b = z.object({
       name: z.string().min(1).optional(), gstin: z.string().nullable().optional(), email: z.string().nullable().optional(), phone: z.string().nullable().optional(), city: z.string().nullable().optional(), industry: z.string().nullable().optional(),

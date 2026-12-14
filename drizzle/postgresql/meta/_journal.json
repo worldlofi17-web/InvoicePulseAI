@@ -15,6 +15,13 @@
       "when": 1796920533488,
       "tag": "0001_findings_fingerprint",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797200000000,
+      "tag": "0002_workspaces",
+      "breakpoints": true
     }
   ]
 }

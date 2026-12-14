@@ -63,7 +63,7 @@ export default function SuppliersPage() {
               <td className="td">{s.contactPerson || "—"}<div className="text-xs muted">{s.email || ""} {s.phone || ""}</div></td>
               <td className="td num font-semibold tabular-nums">{formatINR(s.openImpact || 0)}</td>
               <td className="td num tabular-nums">{s.openCount}</td>
-              <td className="td whitespace-nowrap"><Link href={`/findings?supplier=${encodeURIComponent(s.name)}`} className="font-semibold text-teal-500 hover:underline">Findings</Link>{" · "}<button className="font-semibold muted hover:underline" onClick={() => { setEditing(s); setF({ name: s.name, gstin: s.gstin || "", email: s.email || "", contactPerson: s.contactPerson || "", phone: s.phone || "", category: s.category || "", city: s.city || "" }); setShowForm(true); }}>Edit</button></td>
+              <td className="td whitespace-nowrap"><Link href={`/findings?supplier=${encodeURIComponent(s.name)}`} className="font-semibold text-brand-500 hover:underline">Findings</Link>{" · "}<button className="font-semibold muted hover:underline" onClick={() => { setEditing(s); setF({ name: s.name, gstin: s.gstin || "", email: s.email || "", contactPerson: s.contactPerson || "", phone: s.phone || "", category: s.category || "", city: s.city || "" }); setShowForm(true); }}>Edit</button></td>
             </tr>
           ))}</tbody>
         </table></div></div>
